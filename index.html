@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CHATSGI / TERMINAL — Section 9 · Stand Alone Complex</title>
+<style>
+:root{--bg:#0a0a0f;--fg:#c5c5c5;--acc:#00f0ff;--acc2:#0088ff;--brd:#222;--panel:#111;--hover:#1a1a24;--err:#ff4444;--ok:#00cc66}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:'Segoe UI',system-ui,monospace;font-size:14px;line-height:1.5}
+input,select,textarea,button{background:var(--panel);color:var(--fg);border:1px solid var(--brd);border-radius:4px;padding:6px 10px;font-family:inherit;font-size:inherit}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--acc)}button{cursor:pointer;background:var(--brd)}button:hover{background:var(--hover)}
+.btn-acc{background:var(--acc2);color:#fff;border:none}
+.container{display:grid;grid-template-columns:280px 1fr 260px;height:100vh}
+.sidebar{background:var(--panel);border-right:1px solid var(--brd);display:flex;flex-direction:column;overflow:hidden}
+.main{display:flex;flex-direction:column;position:relative}
+.right{background:var(--panel);border-left:1px solid var(--brd);overflow-y:auto}
+.header{padding:10px 16px;border-bottom:1px solid var(--brd);background:var(--panel);display:flex;align-items:center;gap:10px}
+.chat-list{flex:1;overflow-y:auto;padding:8px}
+.chat-item{padding:8px 10px;margin:2px 0;border-radius:4px;cursor:pointer;display:flex;justify-content:space-between}
+.chat-item:hover,.chat-item.active{background:var(--hover)}
+.chat-area{flex:1;overflow-y:auto;padding:16px;scroll-behavior:smooth}
+.msg{margin-bottom:12px;max-width:85%;padding:10px 14px;border-radius:8px;position:relative}
+.msg.user{background:#1a222f;margin-left:auto}
+.msg.assistant{background:var(--panel)}
+.msg.tool{background:#151520;border-left:3px solid var(--acc2);margin:4px 0 12px 10%}
+.input-bar{padding:12px 16px;border-top:1px solid var(--brd);background:var(--panel);display:flex;gap:8px;align-items:flex-end}
+.input-bar textarea{flex:1;resize:none;min-height:40px;max-height:200px}
+.status{padding:6px 12px;background:var(--bg);border-top:1px solid var(--brd);font-size:12px;display:flex;gap:12px;overflow-x:auto}
+.section{padding:16px;border-bottom:1px solid var(--brd)}
+.section h3{margin:0 0 10px;font-size:14px;color:var(--acc)}
+.row{margin:8px 0;display:flex;flex-direction:column;gap:4px}
+.row label{font-size:12px;color:#888}
+.row input,.row select,.row textarea{width:100%}
+.flex-row{display:flex;gap:8px;flex-wrap:wrap}
+.badge{display:inline-block;padding:2px 6px;background:var(--acc2);color:#fff;border-radius:10px;font-size:10px}
+.collapsed{height:0;overflow:hidden;opacity:0;transition:all .2s}
+.thinking{color:var(--acc);font-style:italic;opacity:0.7}
+.tools-list{font-size:12px;color:#aaa;max-height:120px;overflow-y:auto}
+.tool-tag{display:inline-block;margin:2px;padding:2px 6px;background:#222;border-radius:4px}
+#settings-modal{position:fixed;inset:0;background:rgba(0,0,0,0.6);display:none;justify-content:center;align-items:center;z-index:1000}
+#settings-panel{background:var(--panel);width:90%;max-width:800px;max-height:90vh;overflow-y:auto;padding:20px;border:1px solid var(--brd);border-radius:8px}
+.template-display{background:#000;padding:8px;border-radius:4px;font-size:11px;max-height:100px;overflow:auto;white-space:pre-wrap;color:#888}
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="sidebar">
+    <div class="header">⌬ CHATSGI/TERMINAL <span style="flex:1"></span><button onclick="toggleSettings()">⚙</button></div>
+    <div class="flex-row" style="padding:8px">
+      <button class="btn-acc" style="flex:1" onclick="newChat()">+ NEW</button>
+      <button onclick="exportChat()">EXPORT</button>
+      <button onclick="deleteActive()" style="color:var(--err)">DEL</button>
+    </div>
+    <div class="chat-list" id="chatList"></div>
+  </div>
+  <div class="main">
+    <div class="chat-area" id="chatArea"></div>
+    <div class="input-bar">
+      <textarea id="userInput" placeholder="Enter message... (Shift+Enter for newline)" onkeydown="handleInput(event)"></textarea>
+      <button id="sendBtn" class="btn-acc" onclick="sendMessage()">SEND</button>
+    </div>
+    <div class="status">
+      <span>CTX: <b id="ctxUsage">0%</b></span>
+      <span>TOKENS: <b id="tokenCount">0</b></span>
+      <span>TOOLS: <b id="toolCount">0</b></span>
+      <span>MODEL: <b id="modelName">-</b></span>
+      <span style="color:var(--acc)">● SYNC ACTIVE</span>
+    </div>
+  </div>
+  <div class="right">
+    <div class="section"><h3>§ MCP / NODES</h3><div id="serverStatus">Loading...</div></div>
+    <div class="section"><h3>§ TELEMETRY</h3><div id="telemetry">Idle</div></div>
+    <div class="section"><h3>§ CONTEXT ROLL</h3><button onclick="rollContext()">ROLL NOW</button></div>
+  </div>
+</div>
+
+<!-- SETTINGS MODAL -->
+<div id="settings-modal">
+<div id="settings-panel">
+  <h2 style="margin-top:0">⚙ SETTINGS <button onclick="toggleSettings()" style="float:right">✕</button></h2>
+  <div class="flex-row">
+    <div class="section" style="flex:1;min-width:300px">
+      <h3>§ 1 ENDPOINT</h3>
+      <div class="row"><label>Base URL</label><input id="endpoint" placeholder="http://localhost:8080/v1"></div>
+      <div class="row"><label>API Key</label><input id="apiKey" type="password"></div>
+      <div class="row"><button onclick="testConnection()">TEST CONNECTION</button></div>
+    </div>
+    <div class="section" style="flex:1;min-width:300px">
+      <h3>§ 2 MODEL & SAMPLING</h3>
+      <div class="row"><label>Model Name</label><input id="model"></div>
+      <div class="flex-row">
+        <div class="row" style="flex:1"><label>Temp</label><input type="number" step="0.1" id="temperature"></div>
+        <div class="row" style="flex:1"><label>Max Tokens</label><input type="number" id="maxTokens"></div>
+      </div>
+      <div class="flex-row">
+        <div class="row" style="flex:1"><label>Top P</label><input type="number" step="0.1" id="topP"></div>
+        <div class="row" style="flex:1"><label>Top K</label><input type="number" id="topK"></div>
+        <div class="row" style="flex:1"><label>Min P</label><input type="number" step="0.1" id="minP"></div>
+      </div>
+    </div>
+  </div>
+  <div class="flex-row">
+    <div class="section" style="flex:1;min-width:300px">
+      <h3>§ 3 CONTEXT</h3>
+      <div class="row"><label>Context Window</label><input type="number" id="context"></div>
+      <div class="row"><label>Roll Threshold (%)</label><input type="number" id="threshold"></div>
+      <div class="row"><label>Max Tool Recursion</label><input type="number" id="maxToolRecursion"></div>
+    </div>
+    <div class="section" style="flex:1;min-width:300px">
+      <h3>§ 4 SYSTEM PROMPT & TEMPLATE</h3>
+      <div class="row"><label>System Prompt</label><textarea id="systemPrompt" rows="4"></textarea></div>
+      <div class="flex-row">
+        <button onclick="fetchTemplate()">▸ FETCH FROM MODEL</button>
+        <button onclick="useDefaultSystem()">▸ USE FETCHED</button>
+      </div>
+      
+      <!-- NEW: Manual Chat Template Override Dropdown -->
+      <div class="row" style="margin-top:12px; padding-top:12px; border-top:1px solid var(--brd)">
+        <label>Chat Template Override</label>
+        <select id="chatTemplateSelect" onchange="syncChatTemplate()">
+          <option value="auto">Auto (API Default)</option>
+          <option value="qwen3.6">Qwen3.6</option>
+          <option value="custom">Custom (Paste Below)</option>
+        </select>
+        <textarea id="customChatTemplate" rows="5" style="margin-top:6px; display:none; font-family:monospace; font-size:11px;" placeholder="Paste custom Jinja2 chat template here..."></textarea>
+      </div>
+
+      <div class="row"><label>Detected Chat Template / Default System</label><div id="detectedTemplate" class="template-display">Fetching...</div></div>
+    </div>
+  </div>
+  <div class="flex-row">
+    <div class="section" style="flex:1;min-width:300px">
+      <h3>§ 5 TOOLS / MCP</h3>
+      <textarea id="toolsConfig" rows="6" style="font-family:monospace"></textarea>
+      <div class="flex-row">
+        <button class="btn-acc" onclick="saveToolsConfig()">▸ SAVE & RESTART MCP</button>
+        <button onclick="reloadTools()">▸ RELOAD FROM DISK</button>
+      </div>
+      <div id="toolRoster" class="tools-list">No tools loaded</div>
+    </div>
+    <div class="section" style="flex:1;min-width:300px">
+      <h3>§ 6 BEHAVIOR</h3>
+      <label><input type="checkbox" id="toolsEnabled"> Send Tools to Model</label><br>
+      <label><input type="checkbox" id="streaming"> Stream Responses</label><br>
+      <label><input type="checkbox" id="thinkingEnabled"> Enable Thinking/Reasoning</label><br>
+      <label><input type="checkbox" id="toolsCollapsed"> Collapse Tools by Default</label><br>
+      <label><input type="checkbox" id="thinkCollapsed"> Collapse Thinking by Default</label>
+      <hr style="border-color:var(--brd)">
+      <label><input type="checkbox" id="soundEnabled"> Enable Sound Feedback</label>
+      <div class="flex-row">
+        <div class="row" style="flex:1"><label>Volume</label><input type="range" min="0" max="1" step="0.05" id="soundVolume"></div>
+        <div class="row" style="flex:1"><label>Pitch</label><input type="range" min="0.5" max="2" step="0.1" id="soundPitch"></div>
+      </div>
+    </div>
+  </div>
+  <div class="flex-row" style="margin-top:16px">
+    <button class="btn-acc" onclick="saveSettings()">SAVE ALL SETTINGS</button>
+    <button onclick="resetSettings()">RESET TO DEFAULTS</button>
+    <button onclick="toggleSettings()">CLOSE</button>
+  </div>
+</div>
+</div>
+
+<script>
+// ── STATE ──
+let chats = [], activeId = null, messages = [], settings = {}, servers = [], tools = [];
+let abortController = null, streaming = false;
+const api = (p, opts) => fetch(p, {headers:{'Content-Type':'application/json','X-Origin-Id':'web-ui'},...opts});
+
+// ── INIT ──
+async function init(){
+  try{
+    [settings, {chat:{messages:m=[]}}, {chats:c=[]}] = await Promise.all([
+      api('/api/config').then(r=>r.json()),
+      api('/api/conversation').then(r=>r.json()),
+      api('/api/chats').then(r=>r.json())
+    ]);
+    chats = c; activeId = settings.activeChat || (chats.find(x=>x.active)?.id) || chats[0]?.id;
+    messages = m; renderChats(); renderMessages(); applySettingsToUI(); loadTools(); loadServers();
+    startSSE();
+  }catch(e){console.warn('Init failed',e)}
+}
+
+// ── UI RENDER ──
+function renderChats(){
+  const el = document.getElementById('chatList');
+  el.innerHTML = chats.map(c=>`<div class="chat-item ${c.id===activeId?'active':''}" onclick="switchChat('${c.id}')"><span>${c.name||'Untitled'}</span><small>${c.size||0} msgs</small></div>`).join('');
+}
+function renderMessages(){
+  const el = document.getElementById('chatArea');
+  el.innerHTML = messages.map(m=>{
+    if(m.role==='tool') return `<div class="msg tool">🔧 Tool: <b>${m.name}</b>\n${m.content}</div>`;
+    let content = m.content||'';
+    if(m.reasoning_content && !settings.thinkCollapsed) content = `<div class="thinking">[Thinking: ${m.reasoning_content}]</div>` + content;
+    return `<div class="msg ${m.role}">${content}</div>`;
+  }).join('');
+  el.scrollTop = el.scrollHeight;
+  updateStatus();
+}
+function updateStatus(){
+  document.getElementById('ctxUsage').textContent = Math.round((messages.length/settings.context)*100)+'%';
+  document.getElementById('tokenCount').textContent = messages.reduce((a,m)=>a+(m.content?.length||0),0);
+  document.getElementById('toolCount').textContent = tools.length;
+  document.getElementById('modelName').textContent = settings.model||'-';
+}
+
+// ── CHAT OPS ──
+async function newChat(){
+  const name = prompt('Chat name?','Session '+(chats.length+1));
+  if(!name) return;
+  const r = await api('/api/chats',{method:'POST',body:JSON.stringify({name})});
+  const d = await r.json();
+  chats = d.index.chats; activeId = d.chat.id; messages = []; renderChats(); renderMessages();
+}
+function switchChat(id){ activeId = id; init(); }
+async function deleteActive(){
+  if(!confirm('Delete active chat?')) return;
+  await api(`/api/chats/${activeId}`,{method:'DELETE'});
+  init();
+}
+async function exportChat(){
+  const blob = new Blob([JSON.stringify({chat:messages,settings},null,2)],{type:'application/json'});
+  const a = document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=`${activeId||'chat'}.json`; a.click();
+}
+
+// ── SEND / LLM ──
+function handleInput(e){ if(e.key==='Enter' && !e.shiftKey){e.preventDefault(); sendMessage()} }
+async function sendMessage(){
+  const inp = document.getElementById('userInput');
+  const txt = inp.value.trim(); if(!txt || streaming) return;
+  inp.value=''; streaming=true; document.getElementById('sendBtn').disabled=true;
+  abortController = new AbortController();
+  messages.push({role:'user',content:txt}); renderMessages();
+  const payload = {
+    url: settings.endpoint+'/chat/completions',
+    headers: settings.apiKey ? {Authorization:`Bearer ${settings.apiKey}`} : {},
+    body: {
+      model: settings.model, messages: messages.map(m=>({role:m.role,content:m.content})),
+      temperature: settings.temperature, max_tokens: settings.maxTokens,
+      top_p: settings.topP, top_k: settings.topK, min_p: settings.minP,
+      stream: settings.streaming, tools: settings.toolsEnabled ? tools : []
+    },
+    stream: settings.streaming
+  };
+  try{
+    const res = await api('/api/llm/proxy',{method:'POST',body:JSON.stringify(payload),signal:abortController.signal});
+    if(settings.streaming){
+      const reader = res.body.getReader(); let buf='', assistantMsg={role:'assistant',content:''};
+      while(true){
+        const {done,value} = await reader.read(); if(done) break;
+        const chunk = new TextDecoder().decode(value); buf+=chunk;
+        const lines = buf.split('\n'); buf=lines.pop()||'';
+        for(const line of lines){
+          if(!line.startsWith('data: ')) continue;
+          const d = line.slice(6); if(d==='[DONE]') break;
+          try{
+            const j = JSON.parse(d); const delta = j.choices?.[0]?.delta;
+            if(delta?.content) assistantMsg.content += delta.content;
+            if(delta?.tool_calls) { /* handle tool calls */ }
+          }catch{}
+        }
+        messages.push(assistantMsg); renderMessages();
+      }
+    } else {
+      const j = await res.json(); const txt = j.choices?.[0]?.message?.content||'';
+      messages.push({role:'assistant',content:txt}); renderMessages();
+    }
+  }catch(e){ if(e.name!=='AbortError') messages.push({role:'assistant',content:`[Error: ${e.message}]`}); renderMessages(); }
+  finally{ streaming=false; document.getElementById('sendBtn').disabled=false; saveConversation(); }
+}
+function stopGeneration(){ abortController?.abort(); }
+
+// ── SETTINGS UI SYNC ──
+function applySettingsToUI(){
+  ['endpoint','apiKey','model','temperature','maxTokens','context','threshold','maxToolRecursion','systemPrompt'].forEach(k=>{
+    const el=document.getElementById(k); if(el) el.value = settings[k]??'';
+  });
+  ['toolsEnabled','streaming','thinkingEnabled','toolsCollapsed','thinkCollapsed','soundEnabled'].forEach(k=>{
+    const el=document.getElementById(k); if(el) el.checked = !!settings[k];
+  });
+  ['soundVolume','soundPitch'].forEach(k=>{
+    const el=document.getElementById(k); if(el) el.value = settings[k]??0;
+  });
+  // Chat Template Dropdown Sync
+  const tplSel = document.getElementById('chatTemplateSelect');
+  const tplCustom = document.getElementById('customChatTemplate');
+  const tplChoice = settings.chatTemplate || 'auto';
+  if(['auto','qwen3.6'].includes(tplChoice)) {
+    tplSel.value = tplChoice;
+    tplCustom.style.display = 'none';
+  } else {
+    tplSel.value = 'custom';
+    tplCustom.style.display = 'block';
+    tplCustom.value = tplChoice;
+  }
+}
+
+function syncChatTemplate(){
+  const sel = document.getElementById('chatTemplateSelect');
+  const customBox = document.getElementById('customChatTemplate');
+  let val = sel.value;
+  if(val === 'custom') {
+    customBox.style.display = 'block';
+    val = customBox.value || '';
+  } else {
+    customBox.style.display = 'none';
+  }
+  settings.chatTemplate = val;
+}
+customChatTemplate.addEventListener('input', () => {
+  if(document.getElementById('chatTemplateSelect').value === 'custom') {
+    settings.chatTemplate = document.getElementById('customChatTemplate').value;
+  }
+});
+
+async function saveSettings(){
+  syncChatTemplate(); // ensure current value is captured
+  settings.toolsEnabled = document.getElementById('toolsEnabled').checked;
+  settings.streaming = document.getElementById('streaming').checked;
+  settings.thinkingEnabled = document.getElementById('thinkingEnabled').checked;
+  settings.toolsCollapsed = document.getElementById('toolsCollapsed').checked;
+  settings.thinkCollapsed = document.getElementById('thinkCollapsed').checked;
+  settings.soundEnabled = document.getElementById('soundEnabled').checked;
+  settings.soundVolume = parseFloat(document.getElementById('soundVolume').value);
+  settings.soundPitch = parseFloat(document.getElementById('soundPitch').value);
+  ['endpoint','apiKey','model','temperature','maxTokens','context','threshold','maxToolRecursion','systemPrompt'].forEach(k=>{
+    const el=document.getElementById(k); if(el) settings[k] = el.type==='number'?parseFloat(el.value):el.value;
+  });
+  await api('/api/config',{method:'POST',body:JSON.stringify(settings)});
+  toggleSettings();
+}
+function resetSettings(){ if(confirm('Reset all settings?')) location.reload(); }
+
+// ── TOOLS / MCP ──
+async function loadTools(){ try{ const d=await api('/api/tools').then(r=>r.json()); tools=d.tools||[]; document.getElementById('toolRoster').innerHTML=tools.map(t=>`<span class="tool-tag">${t.function.name}</span>`).join(''); }catch{} }
+async function loadServers(){ try{ const d=await api('/api/servers').then(r=>r.json()); servers=d.servers||[]; document.getElementById('serverStatus').innerHTML=servers.map(s=>`<div><b>${s.name}</b> <span class="badge">${s.status}</span> (${s.tool_count} tools)</div>`).join(''); }catch{} }
+async function saveToolsConfig(){ const cfg = JSON.parse(document.getElementById('toolsConfig').value); await api('/api/tools-config',{method:'POST',body:JSON.stringify(cfg)}); loadServers(); loadTools(); }
+async function reloadTools(){ const d=await api('/api/tools-config').then(r=>r.json()); document.getElementById('toolsConfig').value = JSON.stringify(d, null, 2); }
+
+// ── MISC ──
+function toggleSettings(){ document.getElementById('settings-modal').style.display = document.getElementById('settings-modal').style.display==='flex'?'none':'flex'; }
+async function testConnection(){ try{ const r=await fetch(settings.endpoint); alert('Connected: '+r.status); }catch(e){alert('Failed: '+e.message)} }
+async function fetchTemplate(){ /* placeholder for /api/model/template */ alert('Template fetching depends on backend endpoint support.'); }
+function useDefaultSystem(){ document.getElementById('systemPrompt').value = settings.systemPrompt||settings.detectedPrompt||''; }
+async function rollContext(){ await api('/api/conversation/roll',{method:'POST'}); init(); }
+async function saveConversation(){ await api('/api/conversation',{method:'POST',body:JSON.stringify({messages})}); }
+function startSSE(){
+  const ev = new EventSource('/api/events');
+  ev.onmessage = e => {
+    try{ const d=JSON.parse(e.data); if(d.kind==='chat' || d.kind==='settings') init(); }catch{}
+  };
+}
+window.onload = init;
+</script>
+</body>
+</html>
